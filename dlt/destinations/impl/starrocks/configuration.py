@@ -26,3 +26,15 @@ class StarrocksClientConfiguration(SqlalchemyClientConfiguration, DestinationCli
 
     def get_backend_name(self):
         return "starrocks"
+
+    def data_location(self) -> str:
+        # dlt 1.32 SqlalchemyClientConfiguration.data_location() only treats
+        # mysql/mssql/duckdb as "database is schema-like" and otherwise demands a
+        # database in the connection string. StarRocks is MySQL-like: one
+        # connection reads across every database, so the server is the location.
+        if not self.credentials:
+            self._no_data_location("the configuration has no connection string")
+        server_location = self._server_location()
+        if not server_location:
+            self._no_data_location("the connection string identifies no host")
+        return f"{self.get_backend_name()}://{server_location}"

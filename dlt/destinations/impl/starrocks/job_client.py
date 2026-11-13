@@ -31,7 +31,7 @@ from dlt.common.destination.client import (
     CredentialsConfiguration,
 )
 from dlt.common.storages import FileStorage
-from dlt.common.json import json, PY_DATETIME_DECODERS
+from dlt.common.json import json
 from dlt.destinations.impl.sqlalchemy.sqlalchemy_job_client import SqlalchemyJobClient
 from dlt.destinations.exceptions import (
     DatabaseTransientException
@@ -145,8 +145,8 @@ class StarrocksStreamLoadJob(RunnableLoadJob, HasFollowupJobs):
         all_cols = {col.name: None for col in self.table.columns}
         with FileStorage.open_zipsafe_ro(self._file_path, "rb") as f:
             for line in f:
-                # Decode date/time to py datetime objects. Some drivers have issues with pendulum objects
-                for item in json.typed_loadb(line, decoders=PY_DATETIME_DECODERS):
+                # default DECODERS return stdlib date/time objects since dlt 1.30
+                for item in json.typed_loadb(line):
                     # Fill any missing columns in item with None. Bulk insert fails when items have different keys
                     if item.keys() != all_cols.keys():
                         yield {**all_cols, **item}
@@ -247,14 +247,21 @@ class StarrocksJobClient(SqlalchemyJobClient, SupportsStagingDestination):
             schema=self.sql_client.dataset_name,
         )
 
+    # Signature and table selection ported from upstream sqlalchemy_job_client
+    # (dlt 1.32: `force`, `include_existing_tables`); StarRocks PK handling kept.
     def update_stored_schema(
-        self, only_tables: Iterable[str] = None, expected_update: TSchemaTables = None
+        self,
+        only_tables: Iterable[str] = None,
+        expected_update: TSchemaTables = None,
+        force: bool = False,
+        include_existing_tables: bool = False,
     ) -> Optional[TSchemaTables]:
-        # super().update_stored_schema(only_tables, expected_update)
-        JobClientBase.update_stored_schema(self, only_tables, expected_update)
+        JobClientBase.update_stored_schema(
+            self, only_tables, expected_update, force, include_existing_tables
+        )
 
         schema_info = self.get_stored_schema_by_hash(self.schema.stored_version_hash)
-        if schema_info is not None:
+        if schema_info is not None and not force:
             logger.info(
                 "Schema with hash %s inserted at %s found in storage, no upgrade required",
                 self.schema.stored_version_hash,
@@ -263,22 +270,26 @@ class StarrocksJobClient(SqlalchemyJobClient, SupportsStagingDestination):
             return {}
         else:
             logger.info(
-                "Schema with hash %s not found in storage, upgrading",
+                "Schema with hash %s not found in storage (or update enforced), upgrading",
                 self.schema.stored_version_hash,
             )
 
+        only_tables = set(only_tables or self.schema.tables)
+        table_names = self.schema.tables.keys() if include_existing_tables else only_tables
+
         # Create all schema tables in metadata
-        for table_name in only_tables or self.schema.tables:
+        for table_name in table_names:
             self._to_table_object(self.schema.tables[table_name])  # type: ignore[arg-type]
 
         schema_update: TSchemaTables = {}
         tables_to_create: List[sa.Table] = []
         columns_to_add: List[sa.Column] = []
 
-        for table_name in only_tables or self.schema.tables:
+        for table_name in table_names:
             table = self.schema.tables[table_name]
             table_obj, new_columns, exists = self.sql_client.compare_storage_table(table["name"])
-            if not new_columns:  # Nothing to do, don't create table without columns
+            # tables outside only_tables get new columns but are not created
+            if not new_columns or (not exists and table_name not in only_tables):
                 continue
             if not exists:
                 logger.debug(f"Will create table {table_name} with new columns {len(new_columns)}")
