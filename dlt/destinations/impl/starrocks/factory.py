@@ -8,6 +8,10 @@ from dlt.destinations.type_mapping import TypeMapperImpl
 from dlt.common.destination import Destination, DestinationCapabilitiesContext
 
 from dlt.destinations.impl.sqlalchemy.factory import sqlalchemy
+from dlt.destinations.impl.sqlalchemy.dialect import (
+    DialectCapabilities,
+    register_dialect_capabilities,
+)
 from dlt.common.schema.typing import TColumnSchema
 from dlt.common.destination.typing import PreparedTableSchema
 import sqlalchemy as sa
@@ -60,6 +64,18 @@ class StarrocksTypeMapper(TypeMapperImpl):
         if precision is None and scale is None:
             precision, scale = self.capabilities.decimal_precision
         return DECIMAL(precision, scale)
+
+
+class StarrocksDialectCapabilities(DialectCapabilities):
+    """sqlalchemy's adjust_capabilities() replaces caps.type_mapper with the mapper of the
+    registered dialect. Without this registration "starrocks" falls back to
+    SqlalchemyTypeMapper, which maps text to sa.Text() -> VARCHAR(65533)."""
+
+    def type_mapper_class(self) -> Type[StarrocksTypeMapper]:
+        return StarrocksTypeMapper
+
+
+register_dialect_capabilities("starrocks", StarrocksDialectCapabilities)
 
 
 class starrocks(sqlalchemy):
